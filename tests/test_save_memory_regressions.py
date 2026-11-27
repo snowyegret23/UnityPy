@@ -5,16 +5,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-import UnityPy
 import pytest
 
-from UnityPy.environment import Environment
+import UnityPy
 from UnityPy.enums import ClassIDType
+from UnityPy.environment import Environment
 from UnityPy.files.BundleFile import BlockInfo, BundleFile
 from UnityPy.files.ObjectReader import ObjectReader
 from UnityPy.files.SerializedFile import SerializedFile
 from UnityPy.streams import EndianBinaryReader, EndianBinaryWriter
-
 
 SAMPLES = Path(__file__).parent / "samples"
 

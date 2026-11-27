@@ -145,13 +145,10 @@ def read_typetree(
     if byte_size and read_typetree_boost:
         pos = reader.Position
         data = reader.read_bytes(byte_size)
-        obj, bytes_read = read_typetree_boost(
-            data, root_node, reader.endian, as_dict, assetsfile, classes
-        )
+        obj, bytes_read = read_typetree_boost(data, root_node, reader.endian, as_dict, assetsfile, classes)
         if not 0 <= bytes_read <= byte_size:
             raise ValueError(
-                f"Native TypeTree reader returned invalid byte count {bytes_read} "
-                f"for a {byte_size}-byte object"
+                f"Native TypeTree reader returned invalid byte count {bytes_read} for a {byte_size}-byte object"
             )
         # The native reader receives an isolated byte buffer, so advancing the
         # Python reader by byte_size does not reflect how much of the TypeTree

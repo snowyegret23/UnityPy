@@ -9,7 +9,6 @@ from unittest import mock
 from UnityPy.enums import ArchiveFlagsOld
 from UnityPy.files.BundleFile import BundleFile
 
-
 bundle_file_module = importlib.import_module("UnityPy.files.BundleFile")
 
 

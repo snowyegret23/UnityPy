@@ -305,9 +305,7 @@ class ObjectReader(Generic[T]):
             if not writer:
                 if spill_to_file:
                     spill_store = self.assets_file.get_spill_store()
-                    writer, spill_segment = spill_store.create_writer(
-                        endian=self.reader.endian
-                    )
+                    writer, spill_segment = spill_store.create_writer(endian=self.reader.endian)
                 else:
                     writer = EndianBinaryWriter(
                         _ThresholdSpooledTemporaryFile(_SPILL_RAW_DATA_THRESHOLD),
@@ -326,9 +324,7 @@ class ObjectReader(Generic[T]):
                 return spilled
             if owns_writer and writer.Length >= _SPILL_RAW_DATA_THRESHOLD:
                 spill_store = self.assets_file.get_spill_store()
-                spill_writer, spill_segment = spill_store.create_writer(
-                    endian=self.reader.endian
-                )
+                spill_writer, spill_segment = spill_store.create_writer(endian=self.reader.endian)
                 try:
                     spill_writer.write_stream(writer.stream)
                 except BaseException:

@@ -1,12 +1,5 @@
 import os
-import sys
 import unittest
-from pathlib import Path
-
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from UnityPy.files.BundleFile import BlockInfo, BundleFile
 from UnityPy.streams import EndianBinaryReader
@@ -18,9 +11,7 @@ class BundleFileMemoryHelperTests(unittest.TestCase):
         bundle._blocks_tmp_path = None
         bundle._blocks_tmp_file = None
         bundle._blocks_mmap = None
-        bundle.decompress_data = (
-            lambda data, _uncompressed_size, _flags, _index=None: bytes(data)
-        )
+        bundle.decompress_data = lambda data, _uncompressed_size, _flags, _index=None: bytes(data)
         return bundle
 
     def test_create_temp_backed_blocks_reader_uses_temp_storage(self):

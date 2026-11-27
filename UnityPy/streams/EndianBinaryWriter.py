@@ -19,8 +19,7 @@ class EndianBinaryWriter:
             self.stream = BytesIO(input_)
             self.stream.seek(0, 2)
         elif isinstance(input_, IOBase) or all(
-            callable(getattr(input_, attribute, None))
-            for attribute in ("read", "write", "seek", "tell", "close")
+            callable(getattr(input_, attribute, None)) for attribute in ("read", "write", "seek", "tell", "close")
         ):
             self.stream = input_
         else:

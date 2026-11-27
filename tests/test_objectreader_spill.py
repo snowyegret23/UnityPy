@@ -1,18 +1,10 @@
 import os
-import sys
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
 from UnityPy.enums import ClassIDType
-from UnityPy.files.ObjectReader import ObjectReader, _SPILL_RAW_DATA_THRESHOLD
+from UnityPy.files.ObjectReader import _SPILL_RAW_DATA_THRESHOLD, ObjectReader
 from UnityPy.files.replacers import AppendOnlySpillStore, SpillStoreSliceReplacer
 from UnityPy.streams.EndianBinaryWriter import EndianBinaryWriter
 

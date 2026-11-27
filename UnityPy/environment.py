@@ -2,7 +2,8 @@ import io
 import ntpath
 import os
 import re
-from typing import TYPE_CHECKING, BinaryIO, Callable, Dict, List, Optional, Union, cast
+from contextlib import ExitStack
+from typing import TYPE_CHECKING, BinaryIO, Callable, Dict, List, Optional, Union
 from zipfile import ZipFile
 
 from fsspec import AbstractFileSystem
@@ -173,24 +174,23 @@ class Environment:
         return f
 
     def load_zip_file(self, value):
-        if isinstance(value, str) and self.fs.exists(value):
-            buffer = cast(io.BufferedReader, self.fs.open(value, "rb"))
-        elif isinstance(value, (bytes, bytearray, memoryview)):
-            buffer = io.BytesIO(value)
-        elif isinstance(value, (io.BufferedReader, io.BufferedIOBase)):
-            buffer = value
-        else:
-            raise TypeError("Unsupported type for loading zip file")
+        with ExitStack() as stack:
+            if isinstance(value, str) and self.fs.exists(value):
+                buffer = stack.enter_context(self.fs.open(value, "rb"))
+            elif isinstance(value, (bytes, bytearray, memoryview)):
+                buffer = stack.enter_context(io.BytesIO(value))
+            elif isinstance(value, (io.BufferedReader, io.BufferedIOBase)):
+                buffer = value  # The caller owns this stream.
+            else:
+                raise TypeError("Unsupported type for loading zip file")
 
-        z = ZipFile(buffer)
+            archive = stack.enter_context(ZipFile(buffer))
 
-        def load_internal_file(name: str):
-            # decode directly first, as the io calls will otherwise be extremely slow
-            file_data = z.open(name, "r").read()
-            return io.BytesIO(file_data)
+            def load_internal_file(name: str):
+                # Materialize once so subsequent seeks don't re-decompress the ZIP entry.
+                return io.BytesIO(archive.read(name))
 
-        self.load_assets(z.namelist(), load_internal_file)
-        z.close()
+            self.load_assets(archive.namelist(), load_internal_file)
 
     def save(self, pack="none", out_path="output"):
         """Saves all changed assets.

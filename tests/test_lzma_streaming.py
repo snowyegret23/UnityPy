@@ -1,14 +1,8 @@
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
-
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from UnityPy.enums import CompressionFlags
 from UnityPy.files.BundleFile import BlockInfo, BundleFile
@@ -27,10 +21,7 @@ class LzmaStreamingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_path = os.path.join(temp_dir, "compressed.bin")
             one_shot = mock.Mock(side_effect=AssertionError("one-shot LZMA compression was called"))
-            chunks = (
-                memoryview(payload)[offset : offset + 65536]
-                for offset in range(0, len(payload), 65536)
-            )
+            chunks = (memoryview(payload)[offset : offset + 65536] for offset in range(0, len(payload), 65536))
 
             with mock.patch.dict(
                 CompressionHelper.COMPRESSION_MAP,

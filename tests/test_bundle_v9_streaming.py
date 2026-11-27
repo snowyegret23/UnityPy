@@ -13,9 +13,7 @@ def test_reads_v9_offsets_relative_to_data_start():
     bundle = object.__new__(BundleFile)
     source = EndianBinaryReader(b"pre!" + b"end" + b"\x00" * 13 + b"start")
     source.Position = 4
-    reader = bundle._create_temp_backed_blocks_reader(
-        source, [BlockInfo(5, 5, 0, 16), BlockInfo(3, 3, 0, 0)], offset=7
-    )
+    reader = bundle._create_temp_backed_blocks_reader(source, [BlockInfo(5, 5, 0, 16), BlockInfo(3, 3, 0, 0)], offset=7)
     try:
         assert reader.read() == b"startend"
     finally:

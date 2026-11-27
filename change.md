@@ -395,3 +395,10 @@ class AppendOnlySpillStore: ...
 - 변경 이유:
   - 이번 변경은 "기능 추가"보다 "메모리 사용 방식 변경" 성격이 강해서, 회귀가 나면 발견이 늦어질 수 있음.
   - 스트리밍/임시파일/cleanup 경로가 실제로 동작하는지 자동 테스트로 고정하기 위함.
+
+## Upstream 1.25.4 sync
+
+- Merged upstream through `21a3b6e`, including serialized-file v23, shared TypeTrees and UnityFS v9 block metadata.
+- Kept the fork's file-backed bundle reader, streaming `save_to()`, temporary spill cleanup and native TypeTree trailing-byte handling.
+- Both bundle save paths now write UnityFS v9 offsets and alignment. Blocks that are not smaller after compression are stored raw on a per-block basis.
+- ZIP loading retains upstream's eagerly decoded members for fast seeking and closes the ZIP and any input it opened, including on failure. Caller-provided streams remain open.
