@@ -65,7 +65,7 @@ UnityPy = "UnityPy.cli:main"
 ttgen = ["typetreegeneratorapi>=0.0.10"]
 full = ["unitypy[ttgen]"]
 tests = ["pytest", "pillow", "psutil", "unitypy[full]"]
-dev = ["ruff", "unitypy[tests]"]
+dev = ["ruff", "setuptools", "unitypy[tests]"]
 
 [project.urls]
 "Homepage" = "https://github.com/K0lb3/UnityPy"
@@ -78,8 +78,7 @@ version = { attr = "UnityPy.__version__" }
 testpaths = ["tests"]
 
 [tool.cibuildwheel.linux]
-archs = ["x86_64", "i686"]
-# auditwheel issues with fmod on: "aarch64", "armv7l"
+archs = ["x86_64", "i686", "aarch64", "armv7l"]
 
 [tool.cibuildwheel.macos]
 archs = ["x86_64", "arm64"]

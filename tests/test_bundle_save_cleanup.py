@@ -75,7 +75,7 @@ class BundleSaveCleanupTests(unittest.TestCase):
         bundle = self._make_bundle(entry)
         compressed_temp_paths: List[Path] = []
 
-        def fail_compression(_chunks, _block_info_flag, out_path: str):
+        def fail_compression(_chunks, _block_info_flag, out_path: str, *, version: int):
             compressed_temp_paths.append(Path(out_path))
             raise RuntimeError("injected compression failure")
 

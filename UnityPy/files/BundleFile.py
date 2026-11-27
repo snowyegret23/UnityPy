@@ -7,20 +7,28 @@ import os
 import re
 import tempfile
 import weakref
-from collections import namedtuple
 from typing import BinaryIO, Optional, Union, cast
+
+from attrs import define
 
 from .. import config
 from ..enums import ArchiveFlags, ArchiveFlagsOld, CompressionFlags
 from ..helpers import ArchiveStorageManager, CompressionHelper
+from ..helpers.CompressionHelper import BlockInfo
 from ..helpers.UnityVersion import UnityVersion
 from ..streams import EndianBinaryReader, EndianBinaryWriter
 from . import File
 from .replacers import BytesReplacer, Replacer, SourceSliceReplacer, TempFileReplacer
 
-BlockInfo = namedtuple("BlockInfo", "uncompressedSize compressedSize flags")
-DirectoryInfoFS = namedtuple("DirectoryInfoFS", "offset size flags path")
 reVersion = re.compile(r"(\d+)\.(\d+)\.(\d+)\w.+")
+
+
+@define(slots=True, frozen=True)
+class DirectoryInfoFS:
+    offset: int
+    size: int
+    flags: int
+    path: str
 
 
 class BundleFile(File.File):
@@ -197,8 +205,11 @@ class BundleFile(File.File):
             delete=True,
         )
         tmp_path = tmp_file.name
+        base_offset = reader.Position
         try:
             for index, block_info in enumerate(blocks_info):
+                if block_info.offset is not None:
+                    reader.Position = base_offset + block_info.offset
                 self._write_decompressed_block(reader, block_info, index, tmp_file)
             tmp_file.flush()
             tmp_file.seek(0)
@@ -313,14 +324,8 @@ class BundleFile(File.File):
 
         uncompressedDataHash = blocksInfoReader.read_bytes(16)  # noqa: F841
         blocksInfoCount = blocksInfoReader.read_int()
-
         m_BlocksInfo = [
-            BlockInfo(
-                blocksInfoReader.read_u_int(),  # uncompressedSize
-                blocksInfoReader.read_u_int(),  # compressedSize
-                blocksInfoReader.read_u_short(),  # flags
-            )
-            for _ in range(blocksInfoCount)
+            CompressionHelper.BlockInfo.from_reader(blocksInfoReader, self.version) for _ in range(blocksInfoCount)
         ]
 
         nodesCount = blocksInfoReader.read_int()
@@ -375,6 +380,8 @@ class BundleFile(File.File):
                 )
             elif packer == "lz4":
                 self.save_fs(writer, data_flag=194, block_info_flag=2)
+            elif packer == "lz4hc":
+                self.save_fs(writer, data_flag=195, block_info_flag=3)
             elif packer == "lzma":
                 self.save_fs(writer, data_flag=65, block_info_flag=1)
             elif isinstance(packer, tuple):
@@ -388,10 +395,12 @@ class BundleFile(File.File):
 
         packer:
             can be either one of the following strings
-            or tuple consisting of (block_info_flag, data_flag)
+            or tuple consisting of (data_flag, block_info_flag)
             allowed strings:
                 none - no compression, default, safest bet
                 lz4 - lz4 compression
+                lz4hc - lz4hc compression
+                lzma - lzma compression
                 original - uses the original flags
         """
         writer = EndianBinaryWriter()
@@ -504,11 +513,11 @@ class BundleFile(File.File):
                     _cfd, compressed_tmp_path = tempfile.mkstemp()
                     os.close(_cfd)
                     block_info = CompressionHelper.chunk_based_compress_iter_to_file(
-                        file_data_chunks, block_info_flag, compressed_tmp_path
+                        file_data_chunks, block_info_flag, compressed_tmp_path, version=self.version
                     )
                 else:
                     file_data, block_info = CompressionHelper.chunk_based_compress_iter(
-                        file_data_chunks, block_info_flag
+                        file_data_chunks, block_info_flag, version=self.version
                     )
             finally:
                 file_data_chunks.close()
@@ -522,10 +531,8 @@ class BundleFile(File.File):
             block_writer = EndianBinaryWriter(b"\x00" * 0x10)
             # data block info
             block_writer.write_int(len(block_info))
-            for block_uncompressed_size, block_compressed_size, block_flag in block_info:
-                block_writer.write_u_int(block_uncompressed_size)
-                block_writer.write_u_int(block_compressed_size)
-                block_writer.write_u_short(block_flag)
+            for info in block_info:
+                info.write_to(block_writer)
 
             # file block info
             if not data_flag & 0x40:
@@ -696,6 +703,14 @@ class BundleFile(File.File):
         # Write compressed content
         writer.write(compressed_content)
 
+    def decompress_block(
+        self, index: int, block_info: CompressionHelper.BlockInfo, reader: EndianBinaryReader, base_offset: int
+    ):
+        if block_info.offset is not None:
+            reader.seek(block_info.offset + base_offset)
+        compressed_data = reader.read_bytes(block_info.compressedSize)
+        return self.decompress_data(compressed_data, block_info.uncompressedSize, block_info.flags, index)
+
     def decompress_data(
         self,
         compressed_data: bytes,
@@ -718,6 +733,9 @@ class BundleFile(File.File):
         bytes
             The decompressed data."""
         comp_flag = CompressionFlags(flags & ArchiveFlags.CompressionTypeMask)
+
+        if uncompressed_size == 0:
+            return b""
 
         if self.decryptor is not None and flags & 0x100 and comp_flag != CompressionFlags.NONE:
             compressed_data = self.decryptor.decrypt_block(compressed_data, index)

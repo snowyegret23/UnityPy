@@ -73,7 +73,7 @@ class LzmaStreamingTests(unittest.TestCase):
                     if name == "fallback":
                         self.assertEqual(
                             actual_block_info,
-                            [(len(payload), len(payload), int(CompressionFlags.NONE))],
+                            [BlockInfo(len(payload), len(payload), int(CompressionFlags.NONE))],
                         )
                     else:
                         self.assertEqual(actual_block_info, [])

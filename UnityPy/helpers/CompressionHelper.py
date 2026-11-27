@@ -1,13 +1,16 @@
 import gzip
+import io
 import lzma
 import struct
 import tempfile
-from typing import Callable, Dict, Iterable, Tuple, Union
+from typing import BinaryIO, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import brotli
 import lz4.block
+from attrs import define
 
 from ..enums.BundleFile import CompressionFlags
+from ..streams import EndianBinaryReader, EndianBinaryWriter
 
 ByteString = Union[bytes, bytearray, memoryview]
 GZIP_MAGIC: bytes = b"\x1f\x8b"
@@ -18,10 +21,8 @@ LZMA_PROPERTIES = 0x5D
 
 def create_lzma_decompressor(properties: ByteString) -> lzma.LZMADecompressor:
     props, dict_size = struct.unpack("<BI", properties[:5])
-    lc = props % 9
-    remainder = props // 9
-    pb = remainder // 5
-    lp = remainder % 5
+    remainder, lc = divmod(props, 9)
+    pb, lp = divmod(remainder, 5)
     return lzma.LZMADecompressor(
         format=lzma.FORMAT_RAW,
         filters=[
@@ -165,155 +166,56 @@ def compress_gzip(data: ByteString) -> bytes:
     return gzip.compress(data)
 
 
-def chunk_based_compress(data: ByteString, block_info_flag: int) -> Tuple[ByteString, list]:
-    """compresses AssetBundle data based on the block_info_flag
-    LZ4/LZ4HC will be chunk-based compression
+@define(slots=True, frozen=True)
+class BlockInfo:
+    uncompressedSize: int
+    compressedSize: int
+    flags: int
+    offset: Optional[int] = None
 
-    :param data: uncompressed data
-    :type data: ByteString
-    :param block_info_flag: block info flag
-    :type block_info_flag: int
-    :return: compressed data and block info
-    :rtype: tuple
-    """
-    switch = block_info_flag & 0x3F
-    chunk_size = None
-    compress_func = None
-    if switch == 0:  # NONE
-        return data, [(len(data), len(data), block_info_flag)]
+    @classmethod
+    def from_reader(cls, reader: EndianBinaryReader, version: int):
+        return cls(
+            reader.read_u_int(),  # uncompressedSize
+            reader.read_u_int(),  # compressedSize
+            reader.read_u_short(),  # flags
+            offset=reader.read_u_long() if version >= 9 else None,
+        )
 
-    if switch in COMPRESSION_MAP:
-        compress_func = COMPRESSION_MAP[switch]
-    else:
-        raise NotImplementedError(f"No compression function in the CompressionHelper.COMPRESSION_MAP for {switch}")
-
-    if switch in COMPRESSION_CHUNK_SIZE_MAP:
-        chunk_size = COMPRESSION_CHUNK_SIZE_MAP[switch]
-    else:
-        raise NotImplementedError(f"No chunk size in the CompressionHelper.COMPRESSION_CHUNK_SIZE_MAP for {switch}")
-
-    block_info = []
-    uncompressed_data_size = len(data)
-    compressed_file_data = bytearray()
-    p = 0
-    while uncompressed_data_size > chunk_size:
-        compressed_data = compress_func(data[p : p + chunk_size])
-        if len(compressed_data) > chunk_size:
-            compressed_file_data.extend(data[p : p + chunk_size])
-            block_info.append(
-                (
-                    chunk_size,
-                    chunk_size,
-                    block_info_flag ^ switch,
-                )
-            )
-        else:
-            compressed_file_data.extend(compressed_data)
-            block_info.append(
-                (
-                    chunk_size,
-                    len(compressed_data),
-                    block_info_flag,
-                )
-            )
-        p += chunk_size
-        uncompressed_data_size -= chunk_size
-    if uncompressed_data_size > 0:
-        compressed_data = compress_func(data[p:])
-        if len(compressed_data) > uncompressed_data_size:
-            compressed_file_data.extend(data[p:])
-            block_info.append(
-                (
-                    uncompressed_data_size,
-                    uncompressed_data_size,
-                    block_info_flag ^ switch,
-                )
-            )
-        else:
-            compressed_file_data.extend(compressed_data)
-            block_info.append(
-                (
-                    uncompressed_data_size,
-                    len(compressed_data),
-                    block_info_flag,
-                )
-            )
-    return bytes(compressed_file_data), block_info
+    def write_to(self, writer: EndianBinaryWriter):
+        writer.write_u_int(self.uncompressedSize)
+        writer.write_u_int(self.compressedSize)
+        writer.write_u_short(self.flags)
+        if self.offset is not None:
+            writer.write_u_long(self.offset)
 
 
+def _pad_bundle_block(out: BinaryIO, size: int, version: int) -> None:
+    if version >= 9:
+        out.write(b"\x00" * (-size % 16))
 
 
-def chunk_based_compress_iter(chunks: Iterable[ByteString], block_info_flag: int) -> Tuple[ByteString, list]:
-    """compresses AssetBundle data from an iterable of chunks.
-    This avoids creating one huge temporary uncompressed bytes blob before compression.
-
-    :param chunks: iterable of uncompressed data chunks
-    :type chunks: Iterable[ByteString]
-    :param block_info_flag: block info flag
-    :type block_info_flag: int
-    :return: compressed data and block info
-    :rtype: tuple
-    """
-    switch = block_info_flag & 0x3F
-    if switch == 0:  # NONE
-        raw_data = bytearray()
-        total_size = 0
-        for chunk in chunks:
-            if not chunk:
-                continue
-            raw_data.extend(chunk)
-            total_size += len(chunk)
-        return raw_data, [(total_size, total_size, block_info_flag)]
-
-    if switch in COMPRESSION_MAP:
-        compress_func = COMPRESSION_MAP[switch]
-    else:
-        raise NotImplementedError(f"No compression function in the CompressionHelper.COMPRESSION_MAP for {switch}")
-
-    if switch in COMPRESSION_CHUNK_SIZE_MAP:
-        chunk_size = COMPRESSION_CHUNK_SIZE_MAP[switch]
-    else:
-        raise NotImplementedError(f"No chunk size in the CompressionHelper.COMPRESSION_CHUNK_SIZE_MAP for {switch}")
-
-    block_info = []
-    compressed_file_data = bytearray()
-    pending = bytearray()
-
-    for chunk in chunks:
-        if not chunk:
-            continue
-
-        view = memoryview(chunk)
-        p = 0
-        while p < len(view):
-            to_copy = min(chunk_size - len(pending), len(view) - p)
-            pending.extend(view[p : p + to_copy])
-            p += to_copy
-
-            if len(pending) == chunk_size:
-                compressed_data = compress_func(pending)
-                if len(compressed_data) > chunk_size:
-                    compressed_file_data.extend(pending)
-                    block_info.append((chunk_size, chunk_size, block_info_flag ^ switch))
-                else:
-                    compressed_file_data.extend(compressed_data)
-                    block_info.append((chunk_size, len(compressed_data), block_info_flag))
-                pending.clear()
-
-    if pending:
-        pending_size = len(pending)
-        compressed_data = compress_func(pending)
-        if len(compressed_data) > pending_size:
-            compressed_file_data.extend(pending)
-            block_info.append((pending_size, pending_size, block_info_flag ^ switch))
-        else:
-            compressed_file_data.extend(compressed_data)
-            block_info.append((pending_size, len(compressed_data), block_info_flag))
-
-    return compressed_file_data, block_info
+def chunk_based_compress(
+    data: ByteString, block_info_flag: int, version: int = 8
+) -> Tuple[ByteString, List[BlockInfo]]:
+    """Compress bundle data and return its payload and block metadata."""
+    if not block_info_flag & 0x3F:
+        return data, [BlockInfo(len(data), len(data), block_info_flag, 0 if version >= 9 else None)]
+    return chunk_based_compress_iter((data,), block_info_flag, version=version)
 
 
-def _compress_lzma_iter_to_file(chunks: Iterable[ByteString], block_info_flag: int, out) -> list:
+def chunk_based_compress_iter(
+    chunks: Iterable[ByteString], block_info_flag: int, *, version: int = 8
+) -> Tuple[ByteString, List[BlockInfo]]:
+    """Compress from an iterable of chunks without joining the input first."""
+    out = io.BytesIO()
+    info = _compress_bundle_chunks(chunks, block_info_flag, out, version)
+    return out.getvalue(), info
+
+
+def _compress_lzma_iter_to_file(
+    chunks: Iterable[ByteString], block_info_flag: int, out: BinaryIO, version: int
+) -> List[BlockInfo]:
     block_size_limit = COMPRESSION_CHUNK_SIZE_MAP[CompressionFlags.LZMA]
     header = struct.pack("<BI", LZMA_PROPERTIES, LZMA_DICT_SIZE)
     block_info = []
@@ -337,7 +239,8 @@ def _compress_lzma_iter_to_file(chunks: Iterable[ByteString], block_info_flag: i
             assert compressor is not None
             out.write(compressor.flush())
             compressed_size = out.tell() - block_start
-            if compressed_size > uncompressed_size:
+            flags = block_info_flag
+            if compressed_size >= uncompressed_size:
                 out.seek(block_start)
                 out.truncate()
                 raw_block.seek(0)
@@ -346,15 +249,13 @@ def _compress_lzma_iter_to_file(chunks: Iterable[ByteString], block_info_flag: i
                     if not data:
                         break
                     out.write(data)
-                block_info.append(
-                    (
-                        uncompressed_size,
-                        uncompressed_size,
-                        block_info_flag ^ int(CompressionFlags.LZMA),
-                    )
-                )
-            else:
-                block_info.append((uncompressed_size, compressed_size, block_info_flag))
+                compressed_size = uncompressed_size
+                flags ^= int(CompressionFlags.LZMA)
+
+            block_info.append(
+                BlockInfo(uncompressed_size, compressed_size, flags, block_start if version >= 9 else None)
+            )
+            _pad_bundle_block(out, compressed_size, version)
             compressor = None
             uncompressed_size = 0
 
@@ -387,78 +288,61 @@ def _compress_lzma_iter_to_file(chunks: Iterable[ByteString], block_info_flag: i
     return block_info
 
 
-def chunk_based_compress_iter_to_file(
-    chunks: Iterable[ByteString], block_info_flag: int, out_path: str
-) -> list:
-    """Like chunk_based_compress_iter but writes compressed output to
-    *out_path* instead of accumulating in an in-memory bytearray.
-
-    Returns *block_info* list only.  The compressed payload is on disk.
-    """
+def _compress_bundle_chunks(
+    chunks: Iterable[ByteString], block_info_flag: int, out: BinaryIO, version: int
+) -> List[BlockInfo]:
     switch = block_info_flag & 0x3F
-
-    with open(out_path, "wb") as out:
-        if switch == 0:  # NONE
-            total_size = 0
-            for chunk in chunks:
-                if not chunk:
-                    continue
-                out.write(chunk)
-                total_size += len(chunk)
-            return [(total_size, total_size, block_info_flag)]
-
-        if switch == CompressionFlags.LZMA:
-            return _compress_lzma_iter_to_file(chunks, block_info_flag, out)
-
-        if switch in COMPRESSION_MAP:
-            compress_func = COMPRESSION_MAP[switch]
-        else:
-            raise NotImplementedError(
-                f"No compression function in the CompressionHelper.COMPRESSION_MAP for {switch}"
-            )
-
-        if switch in COMPRESSION_CHUNK_SIZE_MAP:
-            chunk_size = COMPRESSION_CHUNK_SIZE_MAP[switch]
-        else:
-            raise NotImplementedError(
-                f"No chunk size in the CompressionHelper.COMPRESSION_CHUNK_SIZE_MAP for {switch}"
-            )
-
-        block_info: list = []
-        pending = bytearray()
-
+    if switch == CompressionFlags.NONE:
+        total_size = 0
         for chunk in chunks:
-            if not chunk:
-                continue
+            out.write(chunk)
+            total_size += len(chunk)
+        return [BlockInfo(total_size, total_size, block_info_flag, 0 if version >= 9 else None)]
 
-            view = memoryview(chunk)
-            p = 0
-            while p < len(view):
-                to_copy = min(chunk_size - len(pending), len(view) - p)
-                pending.extend(view[p : p + to_copy])
-                p += to_copy
+    if switch not in COMPRESSION_MAP:
+        raise NotImplementedError(f"No compression function in the CompressionHelper.COMPRESSION_MAP for {switch}")
+    if switch not in COMPRESSION_CHUNK_SIZE_MAP:
+        raise NotImplementedError(f"No chunk size in the CompressionHelper.COMPRESSION_CHUNK_SIZE_MAP for {switch}")
 
-                if len(pending) == chunk_size:
-                    compressed_data = compress_func(pending)
-                    if len(compressed_data) > chunk_size:
-                        out.write(pending)
-                        block_info.append((chunk_size, chunk_size, block_info_flag ^ switch))
-                    else:
-                        out.write(compressed_data)
-                        block_info.append((chunk_size, len(compressed_data), block_info_flag))
-                    pending.clear()
+    compress_func = COMPRESSION_MAP[switch]
+    chunk_size = COMPRESSION_CHUNK_SIZE_MAP[switch]
+    block_info: List[BlockInfo] = []
+    pending = bytearray()
 
-        if pending:
-            pending_size = len(pending)
-            compressed_data = compress_func(pending)
-            if len(compressed_data) > pending_size:
-                out.write(pending)
-                block_info.append((pending_size, pending_size, block_info_flag ^ switch))
-            else:
-                out.write(compressed_data)
-                block_info.append((pending_size, len(compressed_data), block_info_flag))
+    def flush() -> None:
+        compressed = compress_func(pending)
+        flags = block_info_flag
+        if len(compressed) >= len(pending):
+            compressed = pending
+            flags ^= switch
+        offset = out.tell() if version >= 9 else None
+        block_info.append(BlockInfo(len(pending), len(compressed), flags, offset))
+        out.write(compressed)
+        _pad_bundle_block(out, len(compressed), version)
+        pending.clear()
 
+    for chunk in chunks:
+        view = memoryview(chunk)
+        pos = 0
+        while pos < len(view):
+            count = min(chunk_size - len(pending), len(view) - pos)
+            pending.extend(view[pos : pos + count])
+            pos += count
+            if len(pending) == chunk_size:
+                flush()
+    if pending:
+        flush()
     return block_info
+
+
+def chunk_based_compress_iter_to_file(
+    chunks: Iterable[ByteString], block_info_flag: int, out_path: str, *, version: int = 8
+) -> List[BlockInfo]:
+    """Write bundle blocks to disk without holding the full output in memory."""
+    with open(out_path, "wb") as out:
+        if block_info_flag & 0x3F == CompressionFlags.LZMA:
+            return _compress_lzma_iter_to_file(chunks, block_info_flag, out, version)
+        return _compress_bundle_chunks(chunks, block_info_flag, out, version)
 
 
 def decompress_lzham(data: ByteString, uncompressed_size: int) -> bytes:
@@ -506,4 +390,5 @@ __all__ = (
     "COMPRESSION_MAP",
     "DECOMPRESSION_MAP",
     "COMPRESSION_CHUNK_SIZE_MAP",
+    "BlockInfo",
 )

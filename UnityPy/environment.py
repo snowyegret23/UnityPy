@@ -86,11 +86,24 @@ class Environment:
             {ntpath.basename(f): self.load_file(self.fs.open(f, "rb"), self, f) for f in files if self.fs.exists(f)}
         )
 
-    def _load_split_file(self, basename: str) -> bytes:
+    def _load_split_file(
+        self,
+        basename: str,
+        open_f: Optional[Callable[[str], BinaryIO]] = None,
+    ) -> bytes:
         file: List[bytes] = []
-        for i in range(0, 999):
+        for i in range(0, 1000):
             item = f"{basename}.split{i}"
-            if self.fs.exists(item):
+            if open_f is not None:
+                try:
+                    f = open_f(item)
+                except (FileNotFoundError, KeyError):
+                    if i:
+                        break
+                    continue
+                with f:
+                    file.append(f.read())
+            elif self.fs.exists(item):
                 with self.fs.open(item, "rb") as f:
                     file.append(f.read())  # type: ignore
             elif i:
@@ -170,13 +183,23 @@ class Environment:
             raise TypeError("Unsupported type for loading zip file")
 
         z = ZipFile(buffer)
-        self.load_assets(z.namelist(), lambda x: z.open(x, "r"))  # type: ignore
+
+        def load_internal_file(name: str):
+            # decode directly first, as the io calls will otherwise be extremely slow
+            file_data = z.open(name, "r").read()
+            return io.BytesIO(file_data)
+
+        self.load_assets(z.namelist(), load_internal_file)
         z.close()
 
     def save(self, pack="none", out_path="output"):
         """Saves all changed assets.
         Mark assets as changed using `.mark_changed()`.
-        pack = "none" (default) or "lz4"
+
+        ``pack`` is forwarded as ``packer`` to each file's ``save()``.
+        Supported values depend on the file type, for example:
+            BundleFile - "none", "lz4", "lz4hc", "lzma", "original"
+            WebFile - "none", "gzip", "brotli"
         """
         for fname, fitem in self.files.items():
             if getattr(fitem, "is_changed", False):
@@ -305,7 +328,7 @@ class Environment:
                     continue
 
                 split_files.append(basepath)
-                data = self._load_split_file(basepath)
+                data = self._load_split_file(basepath, open_f)
                 path = basepath
             else:
                 data = open_f(path)
