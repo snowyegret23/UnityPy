@@ -6,6 +6,7 @@ from unittest import mock
 from UnityPy.enums import ClassIDType
 from UnityPy.files.ObjectReader import _SPILL_RAW_DATA_THRESHOLD, ObjectReader
 from UnityPy.files.replacers import AppendOnlySpillStore, SpillStoreSliceReplacer
+from UnityPy.helpers import TypeTreeHelper
 from UnityPy.streams.EndianBinaryWriter import EndianBinaryWriter
 
 
@@ -56,8 +57,9 @@ class ObjectReaderSpillTests(unittest.TestCase):
             ObjectReader,
             "_get_typetree_node",
             return_value=object(),
-        ), mock.patch(
-            "UnityPy.files.ObjectReader.TypeTreeHelper.write_typetree",
+        ), mock.patch.object(
+            TypeTreeHelper,
+            "write_typetree",
             side_effect=lambda tree, node, writer, assets_file: writer.write(payload),
         ):
             result = obj_reader.save_typetree({"dummy": True})
@@ -84,8 +86,9 @@ class ObjectReaderSpillTests(unittest.TestCase):
             ObjectReader,
             "_get_typetree_node",
             return_value=object(),
-        ), mock.patch(
-            "UnityPy.files.ObjectReader.TypeTreeHelper.write_typetree",
+        ), mock.patch.object(
+            TypeTreeHelper,
+            "write_typetree",
             side_effect=lambda tree, node, writer, assets_file: writer.write(payload),
         ):
             result = obj_reader.save_typetree({"dummy": True})
@@ -102,8 +105,9 @@ class ObjectReaderSpillTests(unittest.TestCase):
             ObjectReader,
             "_get_typetree_node",
             return_value=object(),
-        ), mock.patch(
-            "UnityPy.files.ObjectReader.TypeTreeHelper.write_typetree",
+        ), mock.patch.object(
+            TypeTreeHelper,
+            "write_typetree",
             side_effect=lambda tree, node, writer, assets_file: writer.write(payload),
         ):
             result = obj_reader.save_typetree({"dummy": True})
@@ -122,8 +126,9 @@ class ObjectReaderSpillTests(unittest.TestCase):
             ObjectReader,
             "_get_typetree_node",
             return_value=object(),
-        ), mock.patch(
-            "UnityPy.files.ObjectReader.TypeTreeHelper.write_typetree",
+        ), mock.patch.object(
+            TypeTreeHelper,
+            "write_typetree",
             side_effect=fail_after_write,
         ):
             with self.assertRaisesRegex(RuntimeError, "injected typetree write failure"):
