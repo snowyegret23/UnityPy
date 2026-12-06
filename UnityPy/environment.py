@@ -3,8 +3,11 @@ import ntpath
 import os
 import re
 from contextlib import ExitStack
-from typing import TYPE_CHECKING, BinaryIO, Callable, Dict, List, Optional, Union
-from zipfile import ZipFile
+from shutil import copyfileobj
+from tempfile import TemporaryFile
+from threading import Lock
+from typing import TYPE_CHECKING, BinaryIO, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from zipfile import ZipFile, ZipInfo
 
 from fsspec import AbstractFileSystem
 from fsspec.implementations.local import LocalFileSystem
@@ -24,6 +27,94 @@ if TYPE_CHECKING:
     from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
 
 reSplit = re.compile(r"(.*?([^\/\\]+?))\.split\d+")
+
+
+_ZIP_MEMORY_BUDGET = 8 * 1024 * 1024
+_ZIP_COPY_CHUNK = 1024 * 1024
+
+
+class _ZipBacking:
+    def __init__(self):
+        self.stream = TemporaryFile(mode="w+b")
+        self.lock = Lock()
+
+    def __del__(self):
+        stream = getattr(self, "stream", None)
+        if stream is not None:
+            stream.close()
+
+
+class _ZipPayloadSlice(io.BufferedIOBase):
+    """A seekable entry in a shared temporary file, independent of the ZIP source."""
+
+    def __init__(self, backing: _ZipBacking, start: int, length: int):
+        self._backing: Optional[_ZipBacking] = backing
+        self._start = start
+        self._length = length
+        self._position = 0
+
+    def readable(self) -> bool:
+        return not self.closed
+
+    def seekable(self) -> bool:
+        return not self.closed
+
+    def tell(self) -> int:
+        if self.closed:
+            raise ValueError("I/O operation on closed ZIP entry")
+        return self._position
+
+    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
+        position = self.tell()
+        if whence == os.SEEK_CUR:
+            offset += position
+        elif whence == os.SEEK_END:
+            offset += self._length
+        elif whence != os.SEEK_SET:
+            raise ValueError("Invalid whence value")
+        if offset < 0:
+            raise ValueError("Negative seek position")
+        self._position = offset
+        return offset
+
+    def read(self, size: Optional[int] = -1, /) -> bytes:
+        position = self.tell()
+        remaining = self._length - position
+        if remaining <= 0 or size == 0:
+            return b""
+        if size is None or size < 0:
+            size = remaining
+        backing = self._backing
+        assert backing is not None
+        with backing.lock:
+            backing.stream.seek(self._start + position)
+            data = backing.stream.read(min(size, remaining))
+        self._position += len(data)
+        return data
+
+    def close(self) -> None:
+        super().close()
+        # Other entries may still be reading the shared backing file.
+        self._backing = None
+
+
+def _iter_asset_paths(assets: Iterable[str]) -> Iterable[Tuple[str, bool]]:
+    split_files = set()
+    for path in assets:
+        match = reSplit.match(path)
+        if not match:
+            yield path, False
+            continue
+        basepath = match.group(1)
+        if basepath not in split_files:
+            split_files.add(basepath)
+            yield basepath, True
+
+
+def _copy_zip_members(archive: ZipFile, infos: Iterable[ZipInfo], dest: BinaryIO) -> None:
+    for info in infos:
+        with archive.open(info) as member:
+            copyfileobj(member, dest, length=_ZIP_COPY_CHUNK)
 
 
 class Environment:
@@ -186,11 +277,45 @@ class Environment:
 
             archive = stack.enter_context(ZipFile(buffer))
 
-            def load_internal_file(name: str):
-                # Materialize once so subsequent seeks don't re-decompress the ZIP entry.
-                return io.BytesIO(archive.read(name))
+            # Keep small entries fast, but bound total retained ZIP payload bytes.
+            # Large entries and split groups share one temporary file per archive.
+            remaining_memory = _ZIP_MEMORY_BUDGET
+            backing = None
+            offset = 0
+            for name, is_split in _iter_asset_paths(archive.namelist()):
+                if is_split:
+                    infos = []
+                    for i in range(1000):
+                        try:
+                            infos.append(archive.getinfo(f"{name}.split{i}"))
+                        except KeyError:
+                            if i:
+                                break
+                else:
+                    infos = [archive.getinfo(name)]
 
-            self.load_assets(archive.namelist(), load_internal_file)
+                size = sum(info.file_size for info in infos)
+                if size <= remaining_memory:
+                    payload: BinaryIO = io.BytesIO()
+                    remaining_memory -= size
+                else:
+                    if backing is None:
+                        backing = _ZipBacking()
+                    payload = _ZipPayloadSlice(backing, offset, size)
+
+                try:
+                    if isinstance(payload, _ZipPayloadSlice):
+                        assert backing is not None
+                        with backing.lock:
+                            backing.stream.seek(offset)
+                            _copy_zip_members(archive, infos, backing.stream)
+                            offset = backing.stream.tell()
+                    else:
+                        _copy_zip_members(archive, infos, payload)
+                    self.load_file(payload, name=name)
+                except BaseException:
+                    payload.close()
+                    raise
 
     def save(self, pack="none", out_path="output"):
         """Saves all changed assets.
@@ -318,20 +443,8 @@ class Environment:
             Function to open the files.
             The function takes a file path and returns an io.IOBase object.
         """
-        split_files = []
-        for path in assets:
-            splitMatch = reSplit.match(path)
-            if splitMatch:
-                basepath, _basename = splitMatch.groups()
-
-                if basepath in split_files:
-                    continue
-
-                split_files.append(basepath)
-                data = self._load_split_file(basepath, open_f)
-                path = basepath
-            else:
-                data = open_f(path)
+        for path, is_split in _iter_asset_paths(assets):
+            data = self._load_split_file(path, open_f) if is_split else open_f(path)
             self.load_file(data, name=path)
 
     def find_file(self, name: str, is_dependency: bool = True) -> Union[File, None]:

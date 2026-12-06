@@ -54,6 +54,12 @@ def check_file_type(
     if reader.Length < 20:
         return FileType.ResourceFile, reader
 
+    # ZIP's binary header contains version bytes before the first NUL.
+    magic = reader.read_bytes(4)
+    reader.Position = 0
+    if magic in (b"PK\x03\x04", b"PK\x05\x06"):
+        return FileType.ZIP, reader
+
     signature = reader.read_string_to_null(20)
 
     reader.Position = 0
@@ -66,8 +72,6 @@ def check_file_type(
         return FileType.BundleFile, reader
     elif signature.startswith(("UnityWebData", "TuanjieWebData")):
         return FileType.WebFile, reader
-    elif signature == "PK\x03\x04":
-        return FileType.ZIP, reader
     else:
         if reader.Length < 128:
             return FileType.ResourceFile, reader
