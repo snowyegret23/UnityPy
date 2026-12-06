@@ -1,10 +1,14 @@
 name: Test
 
 on:
+  workflow_dispatch:
   push:
     branches: ["master"]
   pull_request:
     branches: ["master"]
+
+permissions:
+  contents: read
 
 jobs:
   lint_and_test:
@@ -38,5 +42,75 @@ jobs:
       - name: Check code style (ruff format)
         run: ruff format --check
 
+      - name: Configure headless audio
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          printf 'pcm.!default { type null }\n' > "$RUNNER_TEMP/unitypy-alsa.conf"
+          printf 'ALSA_CONFIG_PATH=%s\n' "$RUNNER_TEMP/unitypy-alsa.conf" >> "$GITHUB_ENV"
+
       - name: Run tests
         run: python -m pytest -vs ./tests
+
+  release_fork:
+    name: Publish verified fork release
+    needs: lint_and_test
+    if: >-
+      github.repository == 'snowyegret23/UnityPy' &&
+      github.ref == 'refs/heads/master' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: unitypy-fork-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build and publish if this version is unreleased
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          version=$(python - <<'PY_VERSION'
+          import ast
+          from pathlib import Path
+          module = ast.parse(Path("UnityPy/__init__.py").read_text())
+          for node in module.body:
+              if isinstance(node, ast.Assign) and any(
+                  isinstance(target, ast.Name) and target.id == "__version__"
+                  for target in node.targets
+              ):
+                  print(ast.literal_eval(node.value))
+                  break
+          else:
+              raise SystemExit("UnityPy version not found")
+          PY_VERSION
+          )
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.post[0-9]+)?$ ]]
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already released."
+            exit 0
+          fi
+          if [[ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]]; then
+            echo "::error::Tag $tag already exists without a release; investigate before publishing."
+            exit 1
+          fi
+
+          python -m pip install build
+          python -m build --sdist
+          gh release create "$tag" dist/*.tar.gz \
+            --target "$GITHUB_SHA" \
+            --title "UnityPy $version (Snowyegret fork)" \
+            --generate-notes
